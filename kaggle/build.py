@@ -5,7 +5,8 @@
     kaggle kernels push -p kaggle/build/clifford-seg-smoke
 
 Each --job is "check" (GPU checks of the Triton kernel), "materialize ..."
-(PartNeXt cache), "forest-prepare ..." (FOR-instance npz files), "forest ..."
+(PartNeXt cache), "forest-prepare ..." (FOR-instance npz files), "forest-prepare-v2 ..."
+(FOR-instanceV2), "forest ..."
 (arguments of clifford_seg.train_forest) or the arguments of
 clifford_seg.train; jobs run in order. The package is embedded
 as a base64 tarball, so the kernel does not depend on a pushed git branch.
@@ -42,6 +43,8 @@ for i, job in enumerate(JOBS):
     elif job.startswith("materialize"):
         subprocess.run([sys.executable, "-m", "pip", "install", "-q", "trimesh", "rtree", "datasets"], check=True)
         cmd = [sys.executable, "-m", "clifford_seg.data"] + shlex.split(job)
+    elif job.startswith("forest-prepare-v2"):
+        cmd = [sys.executable, "-m", "clifford_seg.forest", "prepare-v2"] + shlex.split(job)[1:]
     elif job.startswith("forest-prepare"):
         subprocess.run([sys.executable, "-m", "pip", "install", "-q", "laspy"], check=True)
         cmd = [sys.executable, "-m", "clifford_seg.forest", "prepare"] + shlex.split(job)[1:]

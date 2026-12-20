@@ -10,6 +10,15 @@ subsample and every original point gets the label of its nearest voxel point.
 
 writes one npz per plot (voxel points; raw points too for val/test plots) and
 forinstance_meta.json.
+
+FOR-instanceV2 (Xiang et al. 2025, ForestFormer3D, Zenodo 16742708) has three
+classes (ground, wood, leaf) and its own train/val/test plots, named in the
+file names:
+
+    python -m clifford_seg.forest prepare-v2 --zip-dir data/zips --out data/forinstancev2 --download
+
+The class names are stored in the meta file; training and scoring read them
+from there.
 """
 
 from __future__ import annotations
@@ -45,15 +54,109 @@ EXCLUDED_FOLDERS = {"NIBIO2"}  # not in the v1 release; ForAINet does not use it
 META_NAME = "forinstance_meta.json"
 
 
+CLASS_NAMES_V2 = ["ground", "wood", "leaf"]
+V2_RECORD = "https://zenodo.org/api/records/16742708/files/{name}/content"
+V2_ZIPS = ("train_val_data.zip", "test_data.zip")
+PLY_DTYPE = np.dtype([("x", "<f4"), ("y", "<f4"), ("z", "<f4"), ("semantic_seg", "<i4"), ("treeID", "<i4")])
+
+
+def read_ply_v2(data: bytes) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """xyz (float32, relative to the returned float64 offset) and semantic_seg of a
+    FOR-instanceV2 binary PLY. Coordinates are shifted column by column in float64,
+    so a large plot never holds a full float64 copy."""
+    end = data.find(b"end_header\n") + len(b"end_header\n")
+    header = data[:end].decode("ascii")
+    props = [line.split()[-1] for line in header.splitlines() if line.startswith("property")]
+    if "binary_little_endian" not in header or props != list(PLY_DTYPE.names):
+        raise ValueError(f"unexpected PLY layout: {props}")
+    n = int(next(line.split()[-1] for line in header.splitlines() if line.startswith("element vertex")))
+    a = np.frombuffer(data, dtype=PLY_DTYPE, count=n, offset=end)
+    offset = np.array([np.floor(float(a[c].min())) for c in ("x", "y", "z")])
+    xyz = np.empty((n, 3), dtype=np.float32)
+    for i, c in enumerate(("x", "y", "z")):
+        xyz[:, i] = a[c].astype(np.float64) - offset[i]
+    return xyz, a["semantic_seg"].astype(np.uint8), offset
+
+
+def v2_split(name: str) -> tuple[str, str] | None:
+    """('NIBIO_NIBIO_plot_1_annotated', 'test') from '.../NIBIO_NIBIO_plot_1_annotated_test.ply'."""
+    stem = os.path.basename(name).removesuffix(".ply")
+    for split in ("train", "val", "test"):
+        if stem.endswith("_" + split):
+            return stem, split
+    return None
+
+
+def save_plot(out_dir: str, key: str, split: str, local: np.ndarray, offset: np.ndarray, y: np.ndarray,
+              voxel: float, rng: np.random.Generator, num_classes: int, extra: dict) -> dict:
+    """Voxel subsample (and, for test plots, the original points) of one plot.
+    ``local`` is float32 metres relative to ``offset``."""
+    vi = voxel_subsample(local, voxel, rng)
+    arrays = {"vox_xyz": local[vi], "vox_y": y[vi].astype(np.uint8), "offset": offset}
+    if split == "test":  # validation is scored on the voxel points
+        arrays.update(raw_xyz=local, raw_y=y.astype(np.uint8))
+    np.savez(os.path.join(out_dir, key + ".npz"), **arrays)
+    return {"split": split, "voxel_points": int(len(vi)),
+            "raw_counts": np.bincount(y, minlength=num_classes).tolist(),
+            "voxel_counts": np.bincount(y[vi], minlength=num_classes).tolist(),
+            "extent_m": (local.max(0) - local.min(0)).round(1).tolist(), **extra}
+
+
+def prepare_v2(zip_dir: str, out_dir: str, voxel: float = 0.2, seed: int = 0,
+               only: list[str] | None = None) -> dict:
+    """semantic_seg 1/2/3 (ground/wood/leaf) become labels 1/2/3; anything else is 0 (ignored)."""
+    os.makedirs(out_dir, exist_ok=True)
+    rng = np.random.default_rng(seed)
+    k = len(CLASS_NAMES_V2) + 1
+    meta = {"dataset": "FOR-instanceV2", "voxel": voxel, "classes": CLASS_NAMES_V2, "plots": {}, "skipped": []}
+    for zname in V2_ZIPS:
+        if not os.path.exists(os.path.join(zip_dir, zname)):
+            print(f"missing {zname}", flush=True)
+            meta["skipped"].append(zname)
+            continue
+        zf = zipfile.ZipFile(os.path.join(zip_dir, zname))
+        for name in sorted(zf.namelist()):
+            if not name.endswith(".ply"):
+                continue
+            hit = v2_split(name)
+            if hit is None:
+                meta["skipped"].append(name)
+                continue
+            key, split = hit
+            if only and key not in only:
+                continue
+            t0 = time.time()
+            data = zf.read(name)
+            local, sem, offset = read_ply_v2(data)
+            del data
+            y = np.where((sem >= 1) & (sem <= 3), sem, 0).astype(np.uint8)
+            del sem
+            meta["plots"][key] = save_plot(out_dir, key, split, local, offset, y, voxel, rng, k,
+                                           {"path": f"{zname}/{name}", "points": int(len(y)),
+                                            "unlabelled": int((y == 0).sum())})
+            print(f"{name} [{split}] {len(y)} pts -> {meta['plots'][key]['voxel_points']} voxels "
+                  f"in {time.time() - t0:.0f} s", flush=True)
+    with open(os.path.join(out_dir, META_NAME), "w") as f:
+        json.dump(meta, f, indent=1)
+    return meta
+
+
 def plot_key(path: str) -> str:
     return path.replace("/", "__").removesuffix(".las")
 
 
 def voxel_subsample(xyz: np.ndarray, voxel: float, rng: np.random.Generator) -> np.ndarray:
-    """Indices of one random point per occupied voxel."""
-    keys = np.floor((xyz - xyz.min(0)) / voxel).astype(np.int64)
+    """Indices of one random point per occupied voxel.
+
+    The voxel index is packed into one int64 per point, so plots with 10^8 points
+    fit in memory (np.unique over 3-column rows needs several copies)."""
+    key = np.zeros(len(xyz), dtype=np.int64)
+    for a in range(3):
+        c = np.floor((xyz[:, a] - xyz[:, a].min()) / voxel).astype(np.int64)
+        key = key * (int(c.max()) + 1) + c
+        del c
     perm = rng.permutation(len(xyz))
-    _, first = np.unique(keys[perm], axis=0, return_index=True)
+    _, first = np.unique(key[perm], return_index=True)
     return np.sort(perm[first])
 
 
@@ -180,7 +283,7 @@ class CylinderDataset(torch.utils.data.Dataset):
                  augment: bool = True, seed: int = 0):
         self.plots, self.radius, self.num_points = plots, radius, num_points
         self.samples_per_epoch, self.augment, self.seed = samples_per_epoch, augment, seed
-        counts = np.bincount(np.concatenate([p.y for p in plots]), minlength=NUM_CLASSES).astype(np.float64)
+        counts = np.bincount(np.concatenate([p.y for p in plots])).astype(np.float64)
         w_cls = np.where(counts > 0, 1.0 / np.sqrt(np.maximum(counts, 1)), 0.0)
         w_cls[0] = 0.0
         self.cum = np.cumsum(np.concatenate([w_cls[p.y] for p in plots]))
@@ -241,13 +344,13 @@ def confusion(pred: np.ndarray, target: np.ndarray, num_classes: int = NUM_CLASS
                        minlength=num_classes ** 2).reshape(num_classes, num_classes)
 
 
-def scores(cm: np.ndarray) -> dict:
+def scores(cm: np.ndarray, names: list[str] = CLASS_NAMES) -> dict:
     cm = cm[1:, 1:].astype(np.float64)
     tp = np.diag(cm)
     iou = tp / np.maximum(cm.sum(0) + cm.sum(1) - tp, 1)
     acc = tp / np.maximum(cm.sum(1), 1)
     return {"miou": float(iou.mean()), "oa": float(tp.sum() / max(cm.sum(), 1)), "macc": float(acc.mean()),
-            "iou": {n: float(v) for n, v in zip(CLASS_NAMES, iou)}, "points": int(cm.sum())}
+            "iou": {n: float(v) for n, v in zip(names, iou)}, "points": int(cm.sum())}
 
 
 def raw_labels(plot: Plot, vox_pred: np.ndarray) -> np.ndarray:
@@ -265,7 +368,24 @@ def main(argv=None):
     pp.add_argument("--voxel", type=float, default=0.2)
     pp.add_argument("--only", action="append", default=None, help="only these plot paths (debugging)")
     pp.add_argument("--download", action="store_true", help="download the zip from Zenodo first if missing")
+    p2 = sub.add_parser("prepare-v2")
+    p2.add_argument("--zip-dir", required=True, help="folder with train_val_data.zip and test_data.zip")
+    p2.add_argument("--out", required=True)
+    p2.add_argument("--voxel", type=float, default=0.2)
+    p2.add_argument("--only", action="append", default=None, help="only these plot keys (debugging)")
+    p2.add_argument("--download", action="store_true", help="download missing zips from Zenodo first")
     args = p.parse_args(argv)
+    if args.cmd == "prepare-v2":
+        os.makedirs(args.zip_dir, exist_ok=True)
+        for name in V2_ZIPS:
+            path = os.path.join(args.zip_dir, name)
+            if args.download and not os.path.exists(path):
+                import urllib.request
+                t0 = time.time()
+                urllib.request.urlretrieve(V2_RECORD.format(name=name), path)
+                print(f"downloaded {name}: {os.path.getsize(path)} bytes in {time.time() - t0:.0f} s", flush=True)
+        prepare_v2(args.zip_dir, args.out, args.voxel, only=args.only)
+        return
     if args.download and not os.path.exists(args.zip):
         import urllib.request
         url = "https://zenodo.org/api/records/8287792/files/FORinstance_dataset.zip/content"

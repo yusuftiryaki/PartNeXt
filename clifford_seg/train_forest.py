@@ -23,7 +23,7 @@ from torch_geometric.data import Batch
 from torch_geometric.loader import DataLoader
 
 from . import algebra
-from .forest import (CLASS_NAMES, NUM_CLASSES, CylinderDataset, confusion, load_plots, raw_labels, scores,
+from .forest import (CLASS_NAMES, CylinderDataset, confusion, load_plots, raw_labels, scores,
                      tile_plot)
 from .graph import GraphParams, add_fps_indices, build_hierarchy
 from .model import build_model
@@ -40,9 +40,9 @@ def _rotate_z(pos: torch.Tensor, batch: torch.Tensor, n_graphs: int, gen: torch.
 @torch.no_grad()
 def predict_plot(model, plot, args, device, gparams, rotate: bool = False, seed: int = 0,
                  stride: float | None = None) -> np.ndarray:
-    """Predicted label (1..5) for every voxel point of the plot (softmax averaged over cylinders)."""
+    """Predicted label (1..K) for every voxel point of the plot (softmax averaged over cylinders)."""
     model.eval()
-    probs = np.zeros((len(plot.xyz), NUM_CLASSES - 1), dtype=np.float32)
+    probs = None
     gen = torch.Generator().manual_seed(seed)
     pending: list = []
 
@@ -51,6 +51,9 @@ def predict_plot(model, plot, args, device, gparams, rotate: bool = False, seed:
         pos = _rotate_z(data.pos, data.batch, data.num_graphs, gen) if rotate else data.pos
         prob = torch.softmax(model(build_hierarchy(data, gparams, pos=pos))[:, 1:].float(), -1).cpu().numpy()
         ptr = data.ptr.cpu().numpy()
+        nonlocal probs
+        if probs is None:
+            probs = np.zeros((len(plot.xyz), prob.shape[1]), dtype=np.float32)
         for i, (_, part) in enumerate(pending):
             # The chunk's own points come first; padding points are context only.
             probs[part] += prob[ptr[i]:ptr[i] + len(part)]
@@ -96,22 +99,23 @@ def evaluate(model, plots, args, device, gparams, raw: bool = False, rotate: boo
              stride: float | None = None) -> dict:
     if device.type == "cuda":
         torch.cuda.empty_cache()  # training activations are gone; give inference the room
-    cm_vox = np.zeros((NUM_CLASSES, NUM_CLASSES), dtype=np.int64)
+    k = len(args.class_names) + 1
+    cm_vox = np.zeros((k, k), dtype=np.int64)
     cm_raw = np.zeros_like(cm_vox)
     per_plot = {}
     for plot in plots:
         pred = predict_plot(model, plot, args, device, gparams, rotate=rotate, stride=stride)
-        c = confusion(pred, plot.y)
+        c = confusion(pred, plot.y, k)
         cm_vox += c
-        rec = {"voxel_miou": scores(c)["miou"], "voxel_confusion": c[1:, 1:].tolist()}
+        rec = {"voxel_miou": scores(c, args.class_names)["miou"], "voxel_confusion": c[1:, 1:].tolist()}
         if raw and plot.raw_xyz is not None:
-            c_raw = confusion(raw_labels(plot, pred), plot.raw_y)
+            c_raw = confusion(raw_labels(plot, pred), plot.raw_y, k)
             cm_raw += c_raw
-            rec["raw_miou"] = scores(c_raw)["miou"]
+            rec["raw_miou"] = scores(c_raw, args.class_names)["miou"]
         per_plot[plot.key] = rec
-    out = {"voxel": scores(cm_vox), "per_plot": per_plot}
+    out = {"voxel": scores(cm_vox, args.class_names), "per_plot": per_plot}
     if raw:
-        out["raw"] = scores(cm_raw)
+        out["raw"] = scores(cm_raw, args.class_names)
         out["raw_confusion"] = cm_raw[1:, 1:].tolist()
     return out
 
@@ -184,6 +188,8 @@ def main(argv=None):
     val_plots = load_plots(data_dir, {"val"})[: args.val_plots]
     with open(os.path.join(data_dir, "forinstance_meta.json")) as f:
         meta = json.load(f)
+    args.class_names = meta.get("classes", CLASS_NAMES)
+    num_classes = len(args.class_names) + 1  # label 0 = ignored
     setup = {"data": data_dir, "train": [p.key for p in train_plots], "val": [p.key for p in val_plots],
              "train_voxel_points": int(sum(len(p.y) for p in train_plots)),
              "val_voxel_points": int(sum(len(p.y) for p in val_plots)),
@@ -199,7 +205,7 @@ def main(argv=None):
                         persistent_workers=False)
     gparams = GraphParams(r1=args.r1 / args.radius, r2=args.r2 / args.radius,
                           max_neighbors_1=args.k1, max_neighbors_2=args.k2)
-    model = build_model(args.model, args.base_channels, NUM_CLASSES, up_axis="z", head_norm=args.head_norm).to(device)
+    model = build_model(args.model, args.base_channels, num_classes, up_axis="z", head_norm=args.head_norm).to(device)
     n_params = sum(p.numel() for p in model.parameters())
     print(f"model {args.model} params {n_params}", flush=True)
 
@@ -214,7 +220,7 @@ def main(argv=None):
         sched = torch.optim.lr_scheduler.ReduceLROnPlateau(opt, mode="max", factor=0.5, patience=6)
     weight = None
     if args.class_weights:
-        counts = np.bincount(np.concatenate([p.y for p in train_plots]), minlength=NUM_CLASSES).astype(np.float64)
+        counts = np.bincount(np.concatenate([p.y for p in train_plots]), minlength=num_classes).astype(np.float64)
         w = np.where(counts > 0, 1.0 / np.sqrt(np.maximum(counts, 1)), 0.0)
         w = w / w[1:].mean()
         weight = torch.tensor(w, dtype=torch.float32, device=device)
@@ -352,7 +358,7 @@ def main(argv=None):
     ck = torch.load(best_path, map_location=device, weights_only=False)
     model.load_state_dict(ck["model"])
     final = {"best_epoch": ck["epoch"], "params": n_params, "test_plots": [p.key for p in test_plots],
-             "classes": CLASS_NAMES}
+             "classes": args.class_names}
     t0 = time.time()
     final["test"] = evaluate(model, test_plots, args, device, gparams, raw=True)
     final["test_s"] = round(time.time() - t0, 1)

@@ -247,3 +247,55 @@ def test_add_fps_indices_layout():
     assert torch.equal(h.batch3, torch.arange(3).repeat_interleave(8))
     # every graph's level-2 points are its own points
     assert torch.equal(b.batch[h.fps_idx_1], h.batch2)
+
+
+def ply_bytes(xyz, sem):
+    from clifford_seg.forest import PLY_DTYPE
+    a = np.zeros(len(xyz), dtype=PLY_DTYPE)
+    a["x"], a["y"], a["z"] = xyz[:, 0], xyz[:, 1], xyz[:, 2]
+    a["semantic_seg"], a["treeID"] = sem, 0
+    header = ("ply\nformat binary_little_endian 1.0\n"
+              f"element vertex {len(a)}\ncomment synthetic\nproperty float x\nproperty float y\nproperty float z\n"
+              "property int semantic_seg\nproperty int treeID\nend_header\n")
+    return header.encode() + a.tobytes()
+
+
+@pytest.fixture(scope="module")
+def dataset_v2(tmp_path_factory):
+    from clifford_seg.forest import prepare_v2
+    root = tmp_path_factory.mktemp("fi2")
+    # v1 classes -> v2: terrain/low vegetation -> ground, stem/woody -> wood, live branches -> leaf
+    to_v2 = np.array([7, 1, 1, 7, 2, 3, 2], dtype=np.int64)  # 7 = an unknown code, must become 0
+    for zname, names in (("train_val_data.zip", ["A_plot_1_train", "A_plot_3_val"]),
+                         ("test_data.zip", ["A_plot_2_test"])):
+        with zipfile.ZipFile(root / zname, "w") as zf:
+            zf.writestr("data/", "")
+            for i, n in enumerate(names):
+                xyz, cls = synthetic_plot(i + (2 if "test" in n else 0))
+                zf.writestr(f"data/{n}.ply", ply_bytes(xyz - np.array([500000.0, 6600000.0, 0.0]), to_v2[cls]))
+    out = root / "prepared"
+    return out, prepare_v2(str(root), str(out), voxel=0.2)
+
+
+def test_prepare_v2_splits_and_labels(dataset_v2):
+    out, meta = dataset_v2
+    assert meta["classes"] == ["ground", "wood", "leaf"]
+    assert {k: v["split"] for k, v in meta["plots"].items()} == {
+        "A_plot_1_train": "train", "A_plot_3_val": "val", "A_plot_2_test": "test"}
+    for key, info in meta["plots"].items():
+        z = np.load(out / f"{key}.npz")
+        assert set(np.unique(z["vox_y"])) <= {0, 1, 2, 3} and info["unlabelled"] > 0
+        assert ("raw_y" in z) == (info["split"] == "test")
+
+
+def test_train_forest_v2_three_classes(dataset_v2, tmp_path):
+    from clifford_seg import train_forest
+    out, _ = dataset_v2
+    train_forest.main(["--data", str(out), "--model", "v3", "--epochs", "1", "--samples-per-epoch", "4",
+                       "--batch-size", "2", "--num-points", "512", "--radius", "6", "--stride", "6",
+                       "--base-channels", "4", "--num-workers", "0", "--no-triton", "--ratio1", "0.25",
+                       "--out", str(tmp_path)])
+    final = json.loads((tmp_path / "final.json").read_text())
+    assert final["classes"] == ["ground", "wood", "leaf"]
+    assert list(final["test"]["raw"]["iou"]) == ["ground", "wood", "leaf"]
+    assert np.array(final["test"]["raw_confusion"]).shape == (3, 3)
