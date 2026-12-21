@@ -1,0 +1,356 @@
+\documentclass[10pt]{article}
+\usepackage[a4paper,margin=2.2cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[hidelinks]{hyperref}
+
+\title{A Lightweight Clifford-Algebra Graph Network\\for Semantic Segmentation of Forest Point Clouds}
+\author{Yusuf Tiryaki\\Independent Researcher\\\texttt{yusuf.tiryaki@gmail.com}\\\url{https://www.linkedin.com/in/yusuf-tiryaki}}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We present a compact graph neural network for the semantic segmentation of forest LiDAR point clouds.
+Point features are multivectors of the Clifford algebra $\mathrm{Cl}(3,0)$, messages between neighbouring points are formed with the geometric product, and every prediction is read from quantities that do not change under rotations about the vertical axis or reflections in vertical planes.
+Upright structure is therefore built into the network rather than learned from augmentation, while the direction of gravity stays available to it.
+On FOR-instance, using point coordinates only, the network reaches a test mIoU of 74.8 over five classes with 2.15\,M parameters, against 73.0 reported for ForAINet with the same input; its stem IoU is 62.6 against 54.8.
+On the three-class FOR-instanceV2 benchmark it reaches 85.6 mIoU, above OneFormer3D (84.8), 0.6 points below ForestFormer3D (86.2) and 2.6 points below SegmentAnyTreeV2 (88.2), with wood IoU 68.9.
+A model with 0.6\,M parameters, trained on chunks of 8192 points in 2.3\,h, reaches 84.8 mIoU with about 29 times fewer parameters than ForestFormer3D.
+We report the cost of inference on GPU and CPU and how it trades against accuracy through the tiling stride and the number of points per cylinder.
+\end{abstract}
+
+% ---------------------------------------------------------------------------
+\section{Introduction}
+
+Laser scanning from drones, vehicles and tripods is now a routine way to measure forests and orchards.
+Most downstream products, such as stem positions and diameters, crown volume and woody biomass, first need every point to be assigned to a part of the scene: ground, stem, branch or foliage.
+Deep networks for this task have improved quickly on public benchmarks.
+On FOR-instance~\cite{puliti2023forinstance}, ForAINet~\cite{xiang2024forainet} combines a sparse convolutional backbone with semantic and instance heads.
+On its larger successor, FOR-instanceV2, ForestFormer3D~\cite{xiang2025forestformer3d}, the general-purpose OneFormer3D~\cite{kolodiazhnyi2024oneformer3d} and SegmentAnyTreeV2~\cite{wielgosz2026segmentanytreev2} segment semantics and individual trees with one model.
+
+These models are large and are trained and run on GPUs.
+Many users of tree point clouds work with modest hardware, process data offline on an office computer, and have few labelled trees of their own to fine-tune on.
+For them the number of parameters, the memory needed for inference and the amount of labelled data required matter as much as the last point of accuracy.
+
+Trees have a structure that a network can exploit directly.
+Gravity defines a vertical axis, and the meaning of a point (stem, branch, ground) does not depend on the compass direction from which the stand is seen.
+The scene is therefore symmetric under rotations about the vertical axis and reflections in vertical planes, but not under tilts.
+Common point networks~\cite{qi2017pointnetpp,thomas2019kpconv,zhao2021pointtransformer,choy2019minkowski} learn this symmetry from rotation augmentation.
+Equivariant networks~\cite{satorras2021egnn,deng2021vectorneurons} build it in, usually for the full rotation group, which would discard the direction of gravity.
+
+Clifford (geometric) algebra offers a compact way to represent oriented geometric quantities (scalars, vectors, oriented planes and volumes) in one object and to combine them with a single product.
+Clifford neural layers~\cite{brandstetter2023clifford}, Clifford group equivariant networks~\cite{ruhe2023cliffordgroup} and the Geometric Algebra Transformer~\cite{brehmer2023gatr} have shown its value for physical simulation and geometric data.
+We use it for an upright scene: the network is built from operations that commute with rotations about one fixed axis, and its readout uses the complete set of invariants of that subgroup, including the sign of the vertical components.
+
+Our contributions are:
+\begin{itemize}
+  \item a point-cloud network whose features are $\mathrm{Cl}(3,0)$ multivectors, with message passing through the geometric product and an exactly axis-invariant readout (Section~\ref{sec:method});
+  \item results on FOR-instance and FOR-instanceV2 with point coordinates only, compared with published numbers under the same protocols (Section~\ref{sec:results});
+  \item a study of network width, tiling stride and points per cylinder, with measured GPU and CPU inference cost (Section~\ref{sec:efficiency}).
+\end{itemize}
+Code is available at \url{https://github.com/yusuftiryaki/PartNeXt}, and the trained models at \url{https://huggingface.co/yusuf-tiryaki/clifford-forest-seg}.
+
+% ---------------------------------------------------------------------------
+\section{Method}\label{sec:method}
+
+\subsection{Multivector features}
+
+A multivector of $\mathrm{Cl}(3,0)$ has eight components,
+\begin{equation}
+  x = s + v_1 e_1 + v_2 e_2 + v_3 e_3 + b_{12} e_{12} + b_{23} e_{23} + b_{31} e_{31} + p\, e_{123},
+\end{equation}
+grouped into grades: a scalar $s$, a vector $v$, a bivector $b$ (an oriented plane) and a pseudoscalar $p$.
+Each point $i$ carries $C$ multivector channels, $x_i \in \mathbb{R}^{C\times 8}$.
+The geometric product $xy$ of two multivectors is bilinear, and for any rotation $R$ acting on multivectors by the sandwich product, $R(xy) = R(x)R(y)$.
+The same holds for reflections, which act as versors combined with the grade involution; under a reflection the bivector and pseudoscalar parts may change sign.
+Products of features with each other and with edge directions are therefore equivariant.
+We implement the product with a fused GPU kernel.
+
+Throughout, $z$ is the vertical axis.
+For a multivector channel we use the six quantities
+\begin{equation}
+  \iota(x) = \big(s,\; v_z,\; \|(v_x, v_y)\|,\; |b_{12}|,\; \|(b_{23}, b_{31})\|,\; |p|\big),
+  \label{eq:inv}
+\end{equation}
+which are unchanged by rotations about $z$ and by reflections in vertical planes.
+The scalar and the vertical vector component keep their sign, so the network can tell up from down.
+The bivector $e_{12}$ spans the horizontal plane and is fixed by rotations about $z$ (a reflection in a vertical plane flips its sign, hence the absolute value), while $(b_{23}, b_{31})$ rotates like a horizontal vector.
+
+\subsection{Layers}
+
+\paragraph{Grade-wise linear map.}
+A linear layer mixes channels with one weight matrix per grade, $W_g \in \mathbb{R}^{C_\text{out}\times C_\text{in}}$, $g \in \{0,1,2,3\}$, and adds a bias to the scalar part only.
+It commutes with every rotation.
+
+\paragraph{Normalisation.}
+Features are divided by the root mean square of the multivector norms over channels and scaled per channel.
+
+\paragraph{Feed-forward block.}
+For each point,
+\begin{equation}
+  x \leftarrow \mathrm{Norm}\big(x + \sigma(g_1) \odot W_c\,(W_a x)(W_b x) + g_2\big),
+  \qquad (g_1, g_2) = \mathrm{MLP}\big(\iota(x)\big),
+\end{equation}
+where the product is the geometric product per channel, $g_1$ gates each channel and $g_2$ is added to the scalar part.
+The gate and the scalar update are functions of invariants only.
+
+\paragraph{Dirac message passing.}
+For a point $i$ with neighbours $\mathcal{N}(i)$, $r_{ij} = p_j - p_i$, $d_{ij} = \|r_{ij}\|$ and unit direction $\hat r_{ij}$,
+\begin{equation}
+  m_i = \frac{1}{|\mathcal{N}(i)|} \sum_{j \in \mathcal{N}(i)}
+  \Big[ \hat r_{ij} \big(A x_j - B x_i\big) \odot w_1(\phi_{ij}) + (E x_j) \odot w_2(\phi_{ij}) \Big],
+  \qquad \phi_{ij} = \big(d_{ij}/r,\; \hat r_{ij,z}\big),
+\end{equation}
+with grade-wise linear maps $A$, $B$, $E$ and small MLPs $w_1$, $w_2$ that give one weight per channel.
+The first term is a learned discrete Dirac operator: the geometric product of the edge direction with a feature difference.
+The radial weights see the distance and the vertical component of the direction, both invariant under the symmetry group.
+The block updates $x_i \leftarrow \mathrm{Norm}(x_i + W_o m_i)$ and applies a feed-forward block.
+$\mathcal{N}(i)$ contains the $k$ nearest neighbours within radius $r$.
+Unlike a radius graph truncated at $k$ neighbours in search order, this choice does not depend on the orientation of the cloud.
+
+\paragraph{Attention.}
+At the coarsest level, single-head attention runs over all points of a cylinder.
+The score between $i$ and $j$ is an MLP of $\iota$ applied to the channel-averaged geometric product of queries and keys, $\tfrac{1}{C}\sum_c q_{i,c}\, k_{j,c}$, together with the horizontal distance and the height difference of the two points.
+Values are mixed with the softmax weights and the block ends with a feed-forward block.
+
+\subsection{Network}
+
+The network processes one vertical cylinder of $N$ points at a time (Section~\ref{sec:setup}).
+Its input is two channels per point: the height of the point above the lowest part of the cylinder, as a scalar, and the unit vertical vector $e_3$.
+Horizontal coordinates enter only through differences $r_{ij}$, so the output does not change when the cylinder is shifted horizontally.
+
+The encoder has three levels.
+Farthest point sampling keeps a quarter of the points at each step ($N \to N/4 \to N/16$).
+Level~1 has two Dirac blocks with $C$ channels, $r = 0.5$\,m and $k = 16$.
+Level~2 has three Dirac blocks with $2C$ channels, $r = 1.5$\,m and $k = 24$.
+Level~3 has two attention blocks with $4C$ channels.
+The decoder averages the features of the three nearest coarse points, concatenates the skip features of the finer level, applies a grade-wise linear map and one Dirac block, and repeats this down to level~1.
+The classifier reads $\iota$ of the final and the first-level features ($2C$ channels, $12C$ numbers per point), applies layer normalisation and an MLP with hidden widths 256 and 128.
+
+Every operation commutes with rotations about $z$ and reflections in vertical planes, and the readout is invariant, so the predicted class probabilities are invariant to these transformations up to floating-point error.
+Section~\ref{sec:results} confirms this on the test sets.
+With $C = 32$ the network has 2.15\,M parameters; with $C = 16$ it has 0.60\,M.
+
+% ---------------------------------------------------------------------------
+\section{Experimental setup}\label{sec:setup}
+
+\subsection{Data and protocols}
+
+\paragraph{FOR-instance.}
+FOR-instance~\cite{puliti2023forinstance} contains drone laser scans of forest plots from several countries with five semantic classes: low vegetation, terrain, stem, live branches and woody branches.
+We follow the semantic segmentation protocol of ForAINet~\cite{xiang2024forainet}: the official development and test split, point coordinates only, a 0.2\,m voxel grid, and IoU computed on all original test points.
+We hold out five whole development plots for validation (CULS plot 3, NIBIO plots 2, 9 and 19, SCION plot 87), which leaves 16 plots for training, and use the 11 test plots only once, for the final model.
+
+\paragraph{FOR-instanceV2.}
+FOR-instanceV2~\cite{xiang2025forestformer3d} enlarges the benchmark and uses three semantic classes: ground, wood and leaf.
+We use the official split of 48 training, 17 validation and 29 test plots.
+Following the official evaluation script, IoU is computed from one confusion matrix pooled over all 70.1\,M original test points.
+Points are voxelised at 0.2\,m as above, which gives 17.5\,M training points.
+One densely scanned plot accounts for 46\% of them; we did not rebalance it.
+
+\paragraph{From voxels to points.}
+The network predicts on voxel points.
+Every original point takes the prediction of its nearest voxel point.
+
+\subsection{Training and inference}
+
+Training samples are vertical cylinders of radius 4\,m.
+The axis of a cylinder passes through a random voxel point drawn with weight $1/\sqrt{f_c}$, where $f_c$ is the frequency of its class, so that rare classes such as stems are seen more often.
+From each cylinder we draw $N = 16384$ points ($N = 8192$ for the small model of Section~\ref{sec:efficiency}; points are repeated if fewer are available), shift heights so that the 0.5th percentile is zero and divide coordinates by the radius.
+Augmentation consists of a random scale in $[0.9, 1.1]$, a mirror image in a vertical plane with probability 0.5 and a rotation about $z$ (neither of which changes the network's output), and Gaussian jitter of 1\,cm clipped at 3\,cm.
+
+We use cross-entropy with class weights $1/\sqrt{f_c}$ normalised to mean one, AdamW with learning rate $10^{-3}$ and weight decay $10^{-4}$, batches of two cylinders, 800 steps per epoch, one epoch of linear warm-up followed by cosine decay to 1\% of the initial rate, and gradient clipping at norm 1.
+We keep an exponential moving average of the weights (decay 0.998 per step) and use it for validation and testing.
+The model with the best validation mIoU is kept.
+We train for 14 epochs on FOR-instance and 12 on FOR-instanceV2, in 32-bit floating point with gradient checkpointing, on one NVIDIA T4 GPU (16\,GB).
+Training takes 9.2\,h and 8.7\,h respectively; on FOR-instance it needs 4.5\,GB of GPU memory.
+
+At inference the plot is covered by cylinders on a square grid with a stride of 3\,m.
+The points of a cylinder are shuffled and split into disjoint chunks of $N$ points, the last one padded with other points of the same cylinder for context.
+Each voxel point receives the softmax probabilities averaged over all chunks that contain it.
+During training, validation uses a stride of 4\,m (FOR-instance) or 5\,m (FOR-instanceV2) to save time.
+
+% ---------------------------------------------------------------------------
+\section{Results}\label{sec:results}
+
+\subsection{FOR-instance}
+
+Table~\ref{tab:forinstance} compares our network with ForAINet using point coordinates only.
+Our network reaches 74.8 mIoU against 73.0.
+The largest difference is for stems (62.6 against 54.8) and woody branches (59.3 against 56.5), the two classes that matter most for stem detection and woody structure; low vegetation and terrain are about one point lower.
+With additional hand-crafted point features, ForAINet reports 75.7 mIoU, with stem IoU 55.6 and woody-branch IoU 60.7~\cite{xiang2024forainet}; we use coordinates only.
+
+\begin{table}[t]
+\centering
+\caption{FOR-instance test set, semantic segmentation, point coordinates only. IoU (\%) on all original test points.}
+\label{tab:forinstance}
+\begin{tabular}{lrrrrrr}
+\toprule
+Method & Low veg. & Terrain & Stem & Live br. & Woody br. & mIoU \\
+\midrule
+ForAINet~\cite{xiang2024forainet} & \textbf{86.3} & \textbf{73.7} & 54.8 & 93.5 & 56.5 & 73.0 \\
+Ours ($C=32$, 2.15\,M) & 85.4 & 72.6 & \textbf{62.6} & \textbf{94.0} & \textbf{59.3} & \textbf{74.8} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{FOR-instanceV2}
+
+Table~\ref{tab:forinstancev2} lists published results on the FOR-instanceV2 test set.
+Our network reaches 85.6 mIoU, above OneFormer3D and 0.6 points below ForestFormer3D.
+SegmentAnyTreeV2~\cite{wielgosz2026segmentanytreev2}, trained on the same training split, reports 88.2 with a network about six times larger than ForestFormer3D.
+Our wood IoU, 68.9, is above ForestFormer3D (67.7) and ForAINetV2\_R8 (68.1), 0.3 points below ForAINetV2\_R16 (69.2) and 2.5 points below SegmentAnyTreeV2 (71.4).
+Most of the remaining gap is in the ground class.
+On voxel points our ground IoU is 96.3; it falls to 94.3 when predictions are transferred to the original points, which suggests that the nearest-voxel transfer, rather than the network, loses accuracy near the ground (Section~\ref{sec:limitations}).
+Validation and test agree closely: the selected model scored 86.1 on validation and 85.6 on test.
+
+\begin{table}[t]
+\centering
+\caption{FOR-instanceV2 test set, semantic segmentation. IoU (\%) on all original test points. Results of other methods as reported in~\cite{xiang2025forestformer3d} and~\cite{wielgosz2026segmentanytreev2}. These methods also segment individual trees; ours does not. Parameter counts are given where known.}
+\label{tab:forinstancev2}
+\begin{tabular}{lrrrrr}
+\toprule
+Method & Params & Ground & Wood & Leaf & mIoU \\
+\midrule
+SegmentAnyTreeV2~\cite{wielgosz2026segmentanytreev2}\textsuperscript{$\ddagger$} & n/r & \textbf{98.8} & \textbf{71.4} & 94.2 & \textbf{88.2} \\
+ForAINetV2\_R16~\cite{xiang2025forestformer3d} & n/r & \textbf{98.8} & 69.2 & \textbf{94.5} & 87.5 \\
+ForAINetV2\_R8~\cite{xiang2025forestformer3d} & n/r & 98.3 & 68.1 & 94.3 & 86.9 \\
+ForestFormer3D~\cite{xiang2025forestformer3d} & 17.5\,M\textsuperscript{$\dagger$} & 96.9 & 67.7 & 94.1 & 86.2 \\
+OneFormer3D~\cite{kolodiazhnyi2024oneformer3d} & n/r & 97.8 & 63.1 & 93.4 & 84.8 \\
+\midrule
+Ours ($C=32$) & 2.15\,M & 94.3 & 68.9 & 93.6 & 85.6 \\
+Ours ($C=16$, $N=8192$) & 0.60\,M & 93.1 & 67.9 & 93.3 & 84.8 \\
+\bottomrule
+\multicolumn{6}{l}{\footnotesize n/r: not reported. \textsuperscript{$\dagger$}Count of the released checkpoint reported in~\cite{li2026chord}.}\\
+\multicolumn{6}{l}{\footnotesize \textsuperscript{$\ddagger$}Model trained on the FOR-instanceV2 training split only, scored by its authors.}
+\end{tabular}
+\end{table}
+
+
+\subsection{Invariance}
+
+Rotating every test cylinder about the vertical axis by an independent random angle changes the test mIoU from 74.78 to 74.77 on FOR-instance, from 85.61 to 85.65 on FOR-instanceV2, and from 84.77 to 84.66 for the 0.6\,M model.
+Farthest point sampling is computed before the rotation, so both runs use the same points; the remaining differences come from floating-point rounding, which can change the choice between almost equally distant neighbours.
+A numerical check on random clouds gives the same result for reflections in vertical planes (maximum change of the logits about $10^{-6}$), while flipping the vertical axis changes the output, as intended.
+
+% ---------------------------------------------------------------------------
+\section{Width, stride and points per cylinder}\label{sec:efficiency}
+
+\subsection{Network width}
+
+We trained the same network with $C = 16$ (0.60\,M parameters) under the same schedule and stopped it after eight of the twelve epochs.
+Table~\ref{tab:width} compares its validation curve with that of the $C = 32$ model.
+From epoch 3 on, the smaller model stays within 0.7 points of the larger one and is 0.4 points behind after epoch 8.
+The wood IoU of the two models is within one point at every epoch; most of the small difference is in the ground class.
+One training epoch takes 25\,min with $C = 16$ and 43\,min with $C = 32$ on the T4.
+
+\begin{table}[t]
+\centering
+\caption{Validation mIoU (\%) on FOR-instanceV2 by epoch for two widths, same schedule (12-epoch cosine) and $N = 16384$. Wood IoU in parentheses.}
+\label{tab:width}
+\begin{tabular}{lrrrrrr}
+\toprule
+Epoch & 3 & 4 & 5 & 6 & 7 & 8 \\
+\midrule
+$C=32$ (2.15\,M) & 81.9 (59.3) & 82.8 (61.5) & 83.3 (63.4) & 84.5 (65.4) & 84.9 (66.4) & 85.3 (67.5) \\
+$C=16$ (0.60\,M) & 81.9 (60.2) & 82.6 (62.3) & 83.3 (63.7) & 83.8 (65.2) & 84.3 (66.1) & 84.9 (67.1) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Stride and points per cylinder}
+
+The cost of inference grows with the number of cylinders that cover each point and with the cost per point inside a chunk.
+Table~\ref{tab:grid} varies both for the trained $C = 32$ model on the 17 FOR-instanceV2 validation plots (4.3\,M voxel points).
+A stride of 5\,m instead of 3\,m reduces the number of cylinders that cover a point from about 5.6 to 2, makes inference 2.7 times faster and costs 0.7 points of mIoU.
+Halving the points per chunk without retraining costs 1.8 points, mostly in the wood class, because the network then sees a neighbourhood half as dense as in training.
+Training with $N = 8192$ removes this mismatch: the $C = 16$, $N = 8192$ model reaches 84.8 test mIoU at a 3\,m stride (Table~\ref{tab:forinstancev2}, last row), 0.8 points below the $C = 32$ model, and one epoch takes 11.5\,min instead of 43\,min.
+On the original points the stride costs more than the validation grid suggests: with a 5\,m stride the $C = 16$, $N = 8192$ model falls from 84.8 to 81.6 test mIoU (ground 86.9, wood 65.6, leaf 92.5), while its ground IoU on voxel points stays at 95.3; the additional errors are mostly leaf and wood points labelled ground.
+We therefore keep the 3\,m stride as the default.
+
+\begin{table}[t]
+\centering
+\caption{Inference stride and points per chunk for the $C = 32$ model trained with $N = 16384$, FOR-instanceV2 validation set (voxel points). Time on one T4 GPU for all 17 plots.}
+\label{tab:grid}
+\begin{tabular}{rrrrrrrr}
+\toprule
+Stride & $N$ & Time (s) & Speed-up & Ground & Wood & Leaf & mIoU \\
+\midrule
+3\,m & 16384 & 1247 & 1.0$\times$ & 97.8 & 70.2 & 92.4 & 86.8 \\
+5\,m & 16384 & 467 & 2.7$\times$ & 97.5 & 68.9 & 91.9 & 86.1 \\
+3\,m & 8192 & 763 & 1.6$\times$ & 96.6 & 67.4 & 91.2 & 85.0 \\
+5\,m & 8192 & 285 & 4.4$\times$ & 96.4 & 65.8 & 90.6 & 84.2 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{CPU inference}
+
+Table~\ref{tab:cpu} gives the time and memory to process one chunk on a laptop CPU (Intel Core i5-8250U, four threads, 32-bit PyTorch without the fused kernel).
+The network itself takes most of the time; sampling and graph construction take under one second.
+Halving the width roughly halves the time and reduces memory from 3.7 to 2.1\,GB.
+End to end, on a 16\,m $\times$ 16\,m crop of a FOR-instanceV2 test plot (273\,k points, 88\,k voxel points), the $C = 16$, $N = 8192$ model with a 3\,m stride takes 6.8\,min with two threads and 1.6\,GB of memory, about 4.4\,h per hectare at that point density.
+For comparison, the $C = 32$ model with a 5\,m stride takes 12.5\,min with four threads and 5.1\,GB on the full 28\,m $\times$ 28\,m plot.
+Chunking wastes work on cylinders that hold slightly more than $N$ points, since the second chunk is padded to $N$; sizing chunks to the cylinder is a simple further saving.
+
+\begin{table}[t]
+\centering
+\caption{CPU time and peak memory per chunk (Intel Core i5-8250U, 4 threads).}
+\label{tab:cpu}
+\begin{tabular}{rrrrrr}
+\toprule
+$C$ & $N$ & Sampling + graph (s) & Network (s) & Total (s) & Peak memory (GB) \\
+\midrule
+32 & 16384 & 0.75 & 11.0 & 11.8 & 3.7 \\
+16 & 16384 & 0.75 & 5.7 & 6.4 & 2.1 \\
+32 & 8192 & 0.35 & 3.9 & 4.2 & 1.6 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ---------------------------------------------------------------------------
+\section{Limitations}\label{sec:limitations}
+
+\paragraph{Semantic segmentation only.}
+The network labels points but does not separate individual trees.
+The methods in Table~\ref{tab:forinstancev2} solve both tasks with one model, and their semantic scores may be affected by that choice in either direction.
+
+\paragraph{Single runs.}
+Each result comes from a single training run with one random seed.
+Differences below about one point, such as the gap to ForestFormer3D, may be within run-to-run variation.
+
+\paragraph{Protocols.}
+We reimplemented the FOR-instance protocol from its description in~\cite{xiang2024forainet} and followed the official FOR-instanceV2 evaluation script; we did not run the authors' full pipelines.
+For FOR-instance we chose the validation plots ourselves; earlier prototypes of the network were evaluated on its test set during development, while the final model was selected on validation and scored once.
+On FOR-instanceV2 each reported model was selected on validation before it was scored on the test set, and no setting was tuned on test results.
+
+\paragraph{Transfer to original points.}
+Original points take the label of the nearest voxel point.
+Interpolating class probabilities from several voxel points would likely recover part of the 2-point drop in ground IoU between voxel and original points.
+
+\paragraph{Ablations.}
+We have not isolated the contribution of the Clifford operations themselves, for example by replacing the geometric product with an unconstrained bilinear map of the same size.
+
+\paragraph{Data.}
+Both benchmarks are dominated by dense forest scanned from above or from the ground with high-end sensors.
+How the network behaves on sparser scans, such as those of orchards from low-cost scanners, remains to be tested.
+
+% ---------------------------------------------------------------------------
+\section{Conclusion}
+
+A graph network with Clifford multivector features and an exactly axis-invariant readout, with 0.6--2.15\,M parameters and point coordinates only, exceeds ForAINet on FOR-instance.
+On FOR-instanceV2 it comes within 0.6 points of ForestFormer3D, a model about eight times larger, and 2.6 points of SegmentAnyTreeV2, the best result in Table~\ref{tab:forinstancev2}.
+Compared with other methods it is strongest on stems and wood, and weakest on the ground class.
+Its inference cost can be traded against accuracy through the tiling stride, the chunk size and the width, and it runs on a laptop CPU.
+Next steps are instance separation on top of the semantic output, multiple seeds, and fine-tuning with few labelled trees from new sites.
+The weights and a Colab notebook that runs the model on any point cloud are available at \url{https://huggingface.co/yusuf-tiryaki/clifford-forest-seg}.
+
+\bibliographystyle{plainnat}
+\bibliography{refs}
+
+\end{document}
