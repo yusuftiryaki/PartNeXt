@@ -155,6 +155,9 @@ def parse_args(argv=None):
     p.add_argument("--ratio2", type=float, default=0.25, help="share of the level-2 points kept at level 3")
     p.add_argument("--ema", type=float, default=0.0,
                    help="validate and save an exponential moving average of the weights (decay per step)")
+    p.add_argument("--eval-grid", default=None,
+                   help="with --test-only: score the val plots for each stride:num_points pair, e.g. 3:16384,5:8192, "
+                        "and write speed_grid.json instead of touching the test plots")
     p.add_argument("--test-only", action="store_true", help="no training: score the --init checkpoint on the test plots")
     p.add_argument("--skip-test", action="store_true", help="do not touch the test plots (choose on val first)")
     p.add_argument("--head-norm", choices=["batch", "layer"], default="batch")
@@ -349,6 +352,29 @@ def main(argv=None):
         if (time.time() - t_start) + 2 * max(epoch_times) + 1800 > args.time_limit_h * 3600:
             print("stopping: time limit", flush=True)
             break
+
+    if args.eval_grid:
+        ck = torch.load(best_path, map_location=device, weights_only=False)
+        model.load_state_dict(ck["model"])
+        model.eval()
+        grid, base_points = [], args.num_points
+        for item in args.eval_grid.split(","):
+            stride, points = item.split(":")
+            args.num_points = int(points)
+            if device.type == "cuda":
+                torch.cuda.synchronize()
+            t0 = time.time()
+            ev = evaluate(model, val_plots, args, device, gparams, stride=float(stride))
+            if device.type == "cuda":
+                torch.cuda.synchronize()
+            rec = {"stride": float(stride), "num_points": int(points), "seconds": round(time.time() - t0, 1),
+                   "val_miou": ev["voxel"]["miou"], "val_iou": ev["voxel"]["iou"]}
+            print("grid", json.dumps(rec), flush=True)
+            grid.append(rec)
+        args.num_points = base_points
+        with open(os.path.join(args.out, "speed_grid.json"), "w") as f:
+            json.dump({"best_epoch": ck["epoch"], "val": [p.key for p in val_plots], "grid": grid}, f, indent=1)
+        return
 
     if args.skip_test:
         print(f"test plots skipped; best val mIoU {best:.4f}", flush=True)

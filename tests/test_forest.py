@@ -177,6 +177,15 @@ def test_train_forest_v3_ema_skip_test(dataset, tmp_path):
                        "--test-only", "--init", str(tmp_path / "best.pt"), "--out", str(run)])
     final = json.loads((run / "final.json").read_text())
     assert final["best_epoch"] == 1 and not (run / "metrics.jsonl").exists()
+    grid_run = tmp_path / "grid"
+    train_forest.main(["--data", str(out), "--model", "v3", "--num-points", "512", "--radius", "6", "--stride", "6",
+                       "--base-channels", "4", "--num-workers", "0", "--no-triton", "--ratio1", "0.25",
+                       "--test-only", "--init", str(tmp_path / "best.pt"), "--eval-grid", "6:512,8:256",
+                       "--out", str(grid_run)])
+    grid = json.loads((grid_run / "speed_grid.json").read_text())
+    assert [(g["stride"], g["num_points"]) for g in grid["grid"]] == [(6.0, 512), (8.0, 256)]
+    assert all(0 <= g["val_miou"] <= 1 and g["seconds"] >= 0 for g in grid["grid"])
+    assert not (grid_run / "final.json").exists()
     assert abs(final["test"]["raw"]["miou"] - final["test_rotated_up"]["raw"]["miou"]) < 1e-3
 
 
