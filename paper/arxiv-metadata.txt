@@ -1,0 +1,11 @@
+Title:
+A Lightweight Clifford-Algebra Graph Network for Semantic Segmentation of Forest Point Clouds
+
+Authors:
+Yusuf Tiryaki
+
+Abstract:
+We present a compact graph neural network for the semantic segmentation of forest LiDAR point clouds. Point features are multivectors of the Clifford algebra Cl(3,0), messages between neighbouring points are formed with the geometric product, and every prediction is read from quantities that do not change under rotations about the vertical axis or reflections in vertical planes. Upright structure is therefore built into the network rather than learned from augmentation, while the direction of gravity stays available to it. On FOR-instance, using point coordinates only, the network reaches a test mIoU of 74.8 over five classes with 2.15 M parameters, against 73.0 reported for ForAINet with the same input; its stem IoU is 62.6 against 54.8. On the three-class FOR-instanceV2 benchmark it reaches 85.6 mIoU, above OneFormer3D (84.8), 0.6 points below ForestFormer3D (86.2) and 2.6 points below SegmentAnyTreeV2 (88.2), with wood IoU 68.9. A model with 0.6 M parameters, trained on chunks of 8192 points in 2.3 h, reaches 84.8 mIoU with about 29 times fewer parameters than ForestFormer3D. We report the cost of inference on GPU and CPU and how it trades against accuracy through the tiling stride and the number of points per cylinder.
+
+Comments:
+5 tables. Code: https://github.com/yusuftiryaki/PartNeXt ; models and Colab demo: https://huggingface.co/yusuf-tiryaki/clifford-forest-seg

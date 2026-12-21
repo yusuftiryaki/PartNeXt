@@ -1,0 +1,83 @@
+\begin{thebibliography}{15}
+\providecommand{\natexlab}[1]{#1}
+\providecommand{\url}[1]{\texttt{#1}}
+\providecommand{\doi}[1]{doi: #1}
+
+\bibitem[Brandstetter et~al.(2023)]{brandstetter2023clifford}
+Johannes Brandstetter, Rianne van den Berg, Max Welling, and Jayesh K. Gupta.
+\newblock Clifford Neural Layers for {PDE} Modeling.
+\newblock In \emph{International Conference on Learning Representations (ICLR)}, 2023.
+
+\bibitem[Brehmer et~al.(2023)]{brehmer2023gatr}
+Johann Brehmer, Pim de Haan, S{\"o}nke Behrends, and Taco Cohen.
+\newblock Geometric Algebra Transformer.
+\newblock In \emph{Advances in Neural Information Processing Systems (NeurIPS)}, 2023.
+
+\bibitem[Choy et~al.(2019)]{choy2019minkowski}
+Christopher Choy, JunYoung Gwak, and Silvio Savarese.
+\newblock {4D} Spatio-Temporal ConvNets: {Minkowski} Convolutional Neural Networks.
+\newblock In \emph{Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)}, 2019.
+
+\bibitem[Deng et~al.(2021)]{deng2021vectorneurons}
+Congyue Deng, Or Litany, Yueqi Duan, Adrien Poulenard, Andrea Tagliasacchi, and Leonidas J. Guibas.
+\newblock Vector Neurons: A General Framework for {SO(3)}-Equivariant Networks.
+\newblock In \emph{Proceedings of the IEEE/CVF International Conference on Computer Vision (ICCV)}, 2021.
+
+\bibitem[Garcia Satorras et~al.(2021)]{satorras2021egnn}
+Victor Garcia Satorras, Emiel Hoogeboom, and Max Welling.
+\newblock E(n) Equivariant Graph Neural Networks.
+\newblock In \emph{Proceedings of the International Conference on Machine Learning (ICML)}, 2021.
+
+\bibitem[Kolodiazhnyi et~al.(2024)]{kolodiazhnyi2024oneformer3d}
+Maxim Kolodiazhnyi, Anna Vorontsova, Anton Konushin, and Danila Rukhovich.
+\newblock {OneFormer3D}: One Transformer for Unified Point Cloud Segmentation.
+\newblock In \emph{Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)}, 2024.
+
+\bibitem[Li et~al.(2026)]{li2026chord}
+Yue Li, Linning Xu, Martin R. Oswald, and Theo Gevers.
+\newblock Chord: Unifying {Gaussian} Splat and Point Cloud Pretraining via Semantics and Instance Grouping.
+\newblock \emph{arXiv preprint arXiv:2612.15166}, 2026.
+
+\bibitem[Puliti et~al.(2023)]{puliti2023forinstance}
+Stefano Puliti, Grant Pearse, Peter Surov{\'y}, Luke Wallace, Markus Hollaus, Maciej Wielgosz, and Rasmus Astrup.
+\newblock {FOR-instance}: a {UAV} laser scanning benchmark dataset for semantic and instance segmentation of individual trees.
+\newblock \emph{arXiv preprint arXiv:2309.01279}, 2023.
+
+\bibitem[Qi et~al.(2017)]{qi2017pointnetpp}
+Charles R. Qi, Li Yi, Hao Su, and Leonidas J. Guibas.
+\newblock {PointNet++}: Deep Hierarchical Feature Learning on Point Sets in a Metric Space.
+\newblock In \emph{Advances in Neural Information Processing Systems (NeurIPS)}, 2017.
+
+\bibitem[Ruhe et~al.(2023)]{ruhe2023cliffordgroup}
+David Ruhe, Johannes Brandstetter, and Patrick Forr{\'e}.
+\newblock Clifford Group Equivariant Neural Networks.
+\newblock In \emph{Advances in Neural Information Processing Systems (NeurIPS)}, 2023.
+
+\bibitem[Thomas et~al.(2019)]{thomas2019kpconv}
+Hugues Thomas, Charles R. Qi, Jean-Emmanuel Deschaud, Beatriz Marcotegui, Fran{\c{c}}ois Goulette, and Leonidas J. Guibas.
+\newblock {KPConv}: Flexible and Deformable Convolution for Point Clouds.
+\newblock In \emph{Proceedings of the IEEE/CVF International Conference on Computer Vision (ICCV)}, 2019.
+
+\bibitem[Wielgosz et~al.(2026)]{wielgosz2026segmentanytreev2}
+Maciej Wielgosz, Stefano Puliti, and Rasmus Astrup.
+\newblock {SegmentAnyTreeV2}: Scaling Transformer-Based Tree Instance Segmentation Across Sensors, Platforms, and Forests.
+\newblock \emph{arXiv preprint arXiv:2606.08206}, 2026.
+
+\bibitem[Xiang et~al.(2024)]{xiang2024forainet}
+Binbin Xiang, Maciej Wielgosz, Theodora Kontogianni, Torben Peters, Stefano Puliti, Rasmus Astrup, and Konrad Schindler.
+\newblock Automated forest inventory: analysis of high-density airborne {LiDAR} point clouds with {3D} deep learning.
+\newblock \emph{Remote Sensing of Environment}, 305, 114078, 2024.
+\newblock \doi{10.1016/j.rse.2024.114078}.
+
+\bibitem[Xiang et~al.(2025)]{xiang2025forestformer3d}
+Binbin Xiang, Maciej Wielgosz, Stefano Puliti, Kamil Kr{\'a}l, Martin Kr{\r{u}}{\v{c}}ek, Azim Missarov, and Rasmus Astrup.
+\newblock {ForestFormer3D}: A Unified Framework for End-to-End Segmentation of Forest {LiDAR} {3D} Point Clouds.
+\newblock In \emph{Proceedings of the IEEE/CVF International Conference on Computer Vision (ICCV)}, 2025.
+\newblock arXiv:2506.16991.
+
+\bibitem[Zhao et~al.(2021)]{zhao2021pointtransformer}
+Hengshuang Zhao, Li Jiang, Jiaya Jia, Philip Torr, and Vladlen Koltun.
+\newblock Point Transformer.
+\newblock In \emph{Proceedings of the IEEE/CVF International Conference on Computer Vision (ICCV)}, 2021.
+
+\end{thebibliography}
